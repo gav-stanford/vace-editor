@@ -1,0 +1,101 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>VACE · Terrain editor</title>
+    <link rel="stylesheet" href="style.css" />
+  </head>
+  <body>
+    <header>
+      <strong class="brand"
+        ><svg viewBox="0 0 36 36">
+          <path fill="#81f1de" d="M1 9 18 1l17 8-17 8z" />
+          <path fill="#41c5b8" d="m1 17 5-2.5 12 5.7 12-5.7 5 2.5-17 8z" />
+          <path fill="#279797" d="m1 25 5-2.5 12 5.7 12-5.7 5 2.5-17 8z" /></svg
+        >VACE</strong
+      >
+      <button id="projects" data-icon="folder">Projects</button><span class="slash">/</span>
+      <button id="title" title="Project name and dimensions"></button>
+      <div class="fill"></div>
+      <span id="status"></span>
+      <button data-icon="save" id="save">Save</button>
+      <button data-icon="download" id="export">Export</button>
+      <button class="primary" data-icon="plus" id="create">New project</button>
+    </header>
+    <main>
+      <aside>
+        <div class="heading">
+          <h2>Terrain layers</h2>
+          <button id="addLayer" class="small" data-icon="plus">Layer</button>
+        </div>
+        <div id="layers"></div>
+        <div class="points">
+          <div class="heading">
+            <h2>Control points</h2>
+            <span id="count"></span>
+          </div>
+          <select aria-label="Active surface" id="surface"></select>
+          <div id="pointHead" class="row"></div>
+          <div id="rows"></div>
+        </div>
+        <button id="newPoint" data-icon="plus">Add control point</button>
+      </aside>
+      <section>
+        <nav>
+          <div class="switch">
+            <button id="plan" data-icon="plan">Plan</button
+            ><button id="section" data-icon="section">Cross-section</button>
+          </div>
+          <div class="sep"></div>
+          <button id="cut" data-icon="cut">Draw section</button>
+          <div class="fill"></div>
+          <button id="undo" data-icon="undo" title="Undo (Ctrl or ⌘ Z)"></button
+          ><button id="redo" data-icon="redo" title="Redo"></button>
+          <div class="sep"></div>
+          <button id="fit" data-icon="fit">Fit to scale</button>
+          <select id="unit" aria-label="Display units"></select>
+        </nav>
+        <div class="stage">
+          <canvas id="plot" aria-label="Editable terrain"></canvas>
+          <div class="caption"><b id="viewName"></b><span id="details"></span></div>
+          <div class="tools">
+            <button id="select" title="Select and drag" data-icon="pointer"></button
+            ><button id="add" title="Place a control point" data-icon="point"></button
+            ><button id="pan" title="Pan" data-icon="pan"></button>
+            <div></div>
+            <button id="zoomIn" title="Zoom in" data-icon="plus"></button
+            ><button id="zoomOut" title="Zoom out" data-icon="minus"></button>
+          </div>
+          <div id="hint"></div>
+        </div>
+        <footer>
+          <button id="health"></button>
+          <div class="fill"></div>
+          <span id="coords"></span>
+          <div class="sep"></div>
+          <span id="scale"></span>
+        </footer>
+      </section>
+    </main>
+    <dialog id="modal">
+      <form id="form">
+        <div class="heading">
+          <h2 id="heading"></h2>
+          <button id="close" type="button" data-icon="close" aria-label="Close"></button>
+        </div>
+        <div id="fields"></div>
+        <div id="error"></div>
+        <div id="actions">
+          <button id="cancel" type="button">Cancel</button
+          ><button id="confirm" class="primary">Apply</button>
+        </div>
+      </form>
+    </dialog>
+    <input type="file" id="file" accept=".vace,.json" hidden />
+    <div role="status" id="notice" hidden></div>
+    <script src="delaunator.min.js"></script>
+    <script src="terrain.js"></script>
+    <script src="app.js"></script>
+  </body>
+</html>

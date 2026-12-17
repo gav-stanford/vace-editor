@@ -76,12 +76,17 @@ function checkStructure(m) {
     throw Error("Invalid VACE project or unsupported version.");
   if (
     !Array.isArray(m.cut) ||
-    m.cut.length !== 2 ||
+    m.cut.length < 2 ||
     !m.cut.every(inside) ||
-    distance(...m.cut) < 1e-8
+    m.cut.some((p, i) => i && distance(p, m.cut[i - 1]) < 1e-8)
   )
-    throw Error("Select two distinct section endpoints.");
+    throw Error("Choose at least two distinct section points.");
   for (const l of m.layers) {
+    if (
+      l.outline &&
+      (!Array.isArray(l.outline) || !l.outline.every(inside) || !validOutline(l.outline))
+    )
+      throw Error("Use a simple layer outline with at least three corners and no crossing edges.");
     if (
       !name(l.name) ||
       !/^#[a-f0-9]{6}$/i.test(l.color) ||
@@ -148,25 +153,113 @@ function interpolate(mesh, x, y) {
       return a.z.map((z, i) => z * u + b.z[i] * v + c.z[i] * (1 - u - v));
   }
 }
-// Intersect the cut with triangle edges so the section follows every slope break.
-function sectionSamples(m, mesh) {
-  const [[x, y], [x2, y2]] = m.cut,
-    dx = x2 - x,
-    dy = y2 - y;
-  const samples = [
-    { t: 0, z: interpolate(mesh, x, y) },
-    { t: 1, z: interpolate(mesh, x2, y2) },
-  ];
-  for (const triangle of mesh)
-    triangle.forEach((a, i) => {
-      const b = triangle[(i + 1) % 3],
-        ex = b.x - a.x,
-        ey = b.y - a.y;
-      const det = dx * ey - dy * ex;
-      if (!det) return;
-      const t = ((a.x - x) * ey - (a.y - y) * ex) / det;
-      const u = ((a.x - x) * dy - (a.y - y) * dx) / det;
-      if (t > 0 && t < 1 && u >= -1e-9 && u <= 1 + 1e-9) samples.push({ t, z: mix(a.z, b.z, u) });
-    });
-  return samples.sort((a, b) => a.t - b.t);
+function footprint(m, layer) {
+  return (
+    layer.outline ?? [
+      [0, 0],
+      [m.length, 0],
+      [m.length, m.width],
+      [0, m.width],
+    ]
+  );
+}
+function lineLength(points) {
+  return points.slice(1).reduce((sum, p, i) => sum + distance(points[i], p), 0);
+}
+function along(points, d) {
+  for (let i = 1; i < points.length; i++) {
+    const length = distance(points[i - 1], points[i]);
+    if (d <= length) return mix(points[i - 1], points[i], d / length);
+    d -= length;
+  }
+  return points.at(-1);
+}
+function projection(p, a, b) {
+  const dx = b[0] - a[0],
+    dy = b[1] - a[1];
+  const t = ((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / (dx * dx + dy * dy || 1);
+  return Math.min(1, Math.max(0, t));
+}
+function onSegment(p, a, b) {
+  return distance(p, mix(a, b, projection(p, a, b))) <= 1e-10 * Math.max(distance(a, b), 1);
+}
+function contains(layer, p) {
+  const ring = layer.outline;
+  if (!ring) return true;
+  let inside = false;
+  for (let i = 0; i < ring.length; i++) {
+    const a = ring[i],
+      b = ring[(i + 1) % ring.length];
+    if (onSegment(p, a, b)) return true;
+    if (
+      a[1] > p[1] !== b[1] > p[1] &&
+      p[0] < a[0] + ((p[1] - a[1]) * (b[0] - a[0])) / (b[1] - a[1])
+    )
+      inside = !inside;
+  }
+  return inside;
+}
+// Return distances as fractions of the first segment, including collinear overlap ends.
+function crossings(a, b, c, d) {
+  const dx = b[0] - a[0],
+    dy = b[1] - a[1],
+    ex = d[0] - c[0],
+    ey = d[1] - c[1];
+  const det = dx * ey - dy * ex;
+  if (!det) return [c, d].filter((p) => onSegment(p, a, b)).map((p) => projection(p, a, b));
+  const t = ((c[0] - a[0]) * ey - (c[1] - a[1]) * ex) / det;
+  const u = ((c[0] - a[0]) * dy - (c[1] - a[1]) * dx) / det;
+  return t >= 0 && t <= 1 && u >= 0 && u <= 1 ? [t] : [];
+}
+function validOutline(ring) {
+  const n = ring.length;
+  if (n < 3) return false;
+  for (let i = 0; i < n; i++) {
+    const a = ring[i],
+      b = ring[(i + 1) % n],
+      c = ring[(i + 2) % n];
+    if (distance(a, b) < 1e-8 || onSegment(c, a, b) || onSegment(a, b, c)) return false;
+    for (let j = i + 2; j < n; j++) {
+      if (i === 0 && j === n - 1) continue;
+      const d = ring[j],
+        e = ring[(j + 1) % n];
+      if (crossings(a, b, d, e).length || onSegment(a, d, e)) return false;
+    }
+  }
+  return true;
+}
+// Split at triangle edges, section bends and footprint edges. Group contiguous
+// intervals per layer so a concave outline can produce several separate pieces.
+function sectionPieces(m, mesh) {
+  const pieces = m.layers.map(() => []);
+  let start = 0;
+  for (let i = 1; i < m.cut.length; i++) {
+    const a = m.cut[i - 1],
+      b = m.cut[i],
+      length = distance(a, b);
+    const breaks = new Set([0, 1]);
+    function split(ring) {
+      ring.forEach((p, j) =>
+        crossings(a, b, p, ring[(j + 1) % ring.length]).forEach((t) => breaks.add(t)),
+      );
+    }
+    for (const tri of mesh) split(tri.map((p) => [p.x, p.y]));
+    for (const layer of m.layers) if (layer.outline) split(layer.outline);
+    const samples = Array.from(breaks)
+      .sort((x, y) => x - y)
+      .map((t) => ({ d: start + length * t, t, z: interpolate(mesh, ...mix(a, b, t)) }));
+    for (let j = 1; j < samples.length; j++) {
+      const left = samples[j - 1],
+        right = samples[j];
+      const midpoint = mix(a, b, (left.t + right.t) / 2);
+      m.layers.forEach((layer, k) => {
+        if (!contains(layer, midpoint)) return;
+        const last = pieces[k].at(-1);
+        if (last && last.at(-1).d === left.d) last.push(right);
+        else pieces[k].push([left, right]);
+      });
+    }
+    start += length;
+  }
+  return pieces;
 }

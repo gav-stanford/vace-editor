@@ -25,12 +25,10 @@ function icon(k) {
     '"/></svg>'
   );
 }
-document
-  .querySelectorAll("[data-icon]")
-  .forEach((b) => {
-    if (!b.title) b.title = b.textContent.trim();
-    b.innerHTML = icon(b.dataset.icon) + b.innerHTML;
-  });
+document.querySelectorAll("[data-icon]").forEach((b) => {
+  if (!b.title) b.title = b.textContent.trim();
+  b.innerHTML = icon(b.dataset.icon) + b.innerHTML;
+});
 function esc(v) {
   return String(v).replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll('"', "&quot;");
 }
@@ -42,30 +40,22 @@ function notify(s) {
   timer = setTimeout(() => ($("notice").hidden = true), 4000);
 }
 const key = "vace.project.";
-let model,
-  mesh,
-  active,
-  selected,
-  view,
-  tool,
-  firstEnd,
-  drag,
-  dirty,
-  zoom,
-  offset,
-  undo,
-  redo,
-  bounds;
+let model, mesh, active, selected, view, tool, draft, drag, dirty, zoom, offset, undo, redo, bounds;
 const factor = () => units[model.unit];
 const fmt = (n) => Number(n.toPrecision(8));
 const display = (n) => fmt(n / factor());
 const corner = (p) => [0, model.length].includes(p.x) && [0, model.width].includes(p.y);
-const len = () => distance(...model.cut);
+const len = () => lineLength(model.cut);
+const currentLayer = () => model.layers[active] ?? model.layers.at(-1);
 function sectionPosition(p) {
-  const [[x, y], [a, b]] = model.cut;
-  const d = ((p.x - x) * (a - x) + (p.y - y) * (b - y)) / len();
-  const error = Math.abs((p.x - x) * (b - y) - (p.y - y) * (a - x)) / len();
-  if (error < 1e-8 * len() && d >= -1e-9 && d <= len() + 1e-9) return d;
+  let d = 0;
+  const xy = [p.x, p.y];
+  for (let i = 1; i < model.cut.length; i++) {
+    const a = model.cut[i - 1],
+      b = model.cut[i];
+    if (onSegment(xy, a, b)) return d + distance(a, xy);
+    d += distance(a, b);
+  }
 }
 function save() {
   try {
@@ -355,12 +345,13 @@ function layerDialog(i, adding = false) {
           f = Number($("fraction").value) / 100;
         if (!(f > 0 && f < 1)) throw Error("Depth must be between 0 and 100%.");
         change(() => {
+          if (model.layers[j].outline) props.outline = structuredClone(model.layers[j].outline);
           model.layers.splice(j + 1, 0, props);
           for (const p of model.points) p.z.splice(j + 1, 0, p.z[j] * (1 - f) + p.z[j + 1] * f);
         });
         active = j + 1;
         refresh();
-      } else change(() => (model.layers[i] = props));
+      } else change(() => Object.assign(model.layers[i], props));
     },
   );
   if ($("removeLayer"))
@@ -432,7 +423,11 @@ function refreshRows() {
   let html = "",
     count = 0;
   model.points.forEach((p, i) => {
-    if (view === "section" && sectionPosition(p) === undefined) return;
+    if (
+      !contains(currentLayer(), [p.x, p.y]) ||
+      (view === "section" && sectionPosition(p) === undefined)
+    )
+      return;
     count++;
     html +=
       '<div class="row ' +
@@ -577,6 +572,48 @@ function ticks(low, high, step, fn) {
   const delta = [1, 2, 5, 10].find((v) => v * size >= step) * size;
   for (let i = Math.ceil(low / delta), j = 0; i * delta <= high && j < 200; i++, j++) fn(i * delta);
 }
+function elevationShade(rgb, fraction) {
+  const target = fraction < 0.5 ? 255 : 0;
+  const strength = Math.abs(fraction - 0.5) * (fraction < 0.5 ? 1 : 0.6);
+  const channels = rgb.map((value) => Math.round(value + (target - value) * strength));
+  return "rgb(" + channels.join(",") + ")";
+}
+function sectionLetter(index) {
+  let name = "";
+  do {
+    name = String.fromCharCode(65 + (index % 26)) + name;
+    index = Math.floor(index / 26) - 1;
+  } while (index >= 0);
+  return name;
+}
+function drawSectionLabels(plan) {
+  const { X, Y, left, right, high, low } = frame;
+  const color = "#993b24";
+  let station = 0;
+  const placed = [];
+  model.cut.forEach((point, i) => {
+    if (i) station += distance(model.cut[i - 1], point);
+    const x = X(plan ? point[0] : station);
+    const y = plan ? Y(point[1]) : high;
+    if (x < left - 1 || x > right + 1 || y < high - 1 || y > low + 1) return;
+    const name = sectionLetter(i);
+    const radius = 10 + (name.length - 1) * 4;
+    let labelY = y - 18;
+    while (placed.some((p) => Math.hypot(p.x - x, p.y - labelY) < p.radius + radius + 2)) {
+      labelY += 2 * radius + 3;
+    }
+    placed.push({x, y: labelY, radius});
+    if (plan) {
+      circle(x, y, 3, color, "white", 1);
+    } else {
+      ctx.setLineDash([4, 4]);
+      path([[x, high], [x, low]], "#69311e80", 1.2);
+      ctx.setLineDash([]);
+    }
+    circle(x, labelY, radius, "white", color, 1.5);
+    label(name, x, labelY, "center", color, true);
+  });
+}
 function draw() {
   if (!model) return;
   const w = canvas.clientWidth,
@@ -601,7 +638,7 @@ function draw() {
   const invX = (x) => (x - X(0)) / sx,
     invY = (y) => (Y(0) - y) / sy;
   frame = { X, Y, invX, invY, left, right, high, low, width, handles: [] };
-  $("viewName").textContent = plan ? "Plan view" : "Section A – A′";
+  $("viewName").textContent = plan ? "Plan view" : "Section A – " + sectionLetter(model.cut.length - 1);
   $("details").textContent = plan
     ? display(model.length) + " × " + display(model.width) + " " + model.unit
     : "Vertical exaggeration " + fmt(Number((sy / sx).toPrecision(3))) + "×";
@@ -642,44 +679,67 @@ function draw() {
   ctx.rect(left - 9, high - 9, right - left + 18, low - high + 18);
   ctx.clip();
   if (plan) {
+    // The model base belongs to the bottom layer.
+    const layer = model.layers[active] ?? model.layers.at(-1);
+    const rgb = layer.color
+      .slice(1)
+      .match(/../g)
+      .map((hex) => parseInt(hex, 16));
     const values = model.points.map((p) => p.z[active]),
       min = Math.min(...values),
       max = Math.max(...values);
+    const screen = ([x, y]) => [X(x), Y(y)];
+    const ring = footprint(model, layer).map(screen);
+    ctx.save();
+    path(ring);
+    ctx.clip();
     for (const tri of mesh) {
       const coords = tri.map((p) => [X(p.x), Y(p.y)]);
-      const t = (tri.reduce((sum, p) => sum + p.z[active], 0) / 3 - min) / (max - min || 1);
-      path(coords, "#ffffff80", 1.2, "hsl(175 36% " + (86 - 34 * t) + "%)");
+      const mean = tri.reduce((sum, p) => sum + p.z[active], 0) / 3;
+      const fraction = max === min ? 0.5 : (mean - min) / (max - min);
+      path(coords, "#ffffff80", 1.2, elevationShade(rgb, fraction));
     }
-    path(
-      [
-        [X(0), Y(0)],
-        [X(width), Y(0)],
-        [X(width), Y(top)],
-        [X(0), Y(top)],
-        [X(0), Y(0)],
-      ],
-      "#538782",
-      1.5,
-    );
-    ctx.setLineDash([7, 4]);
-    path(
-      model.cut.map(([x, y]) => [X(x), Y(y)]),
-      "#b34429",
-      2,
-    );
-    ctx.setLineDash([]);
-    if (firstEnd) circle(X(firstEnd[0]), Y(firstEnd[1]), 6, "#b34429");
+    ctx.restore();
+    path([...ring, ring[0]], elevationShade(rgb, 1), 1.5);
+    if (!draft) {
+      ctx.setLineDash([7, 4]);
+      path(model.cut.map(screen), "#b34429", 2);
+      ctx.setLineDash([]);
+    } else {
+      const vertices = draft.points.map(screen);
+      const shape = draft.kind === "outline";
+      if (shape && vertices.length >= 3)
+        path([...vertices, vertices[0]], "#056e69", 2, "#30af961f");
+      else path(vertices, "#b34429", 2.5);
+      if (draft.hover && vertices.length && !drag) {
+        ctx.setLineDash([4, 4]);
+        path([vertices.at(-1), screen(draft.hover)], "#145867", 1.5);
+        ctx.setLineDash([]);
+      }
+      vertices.forEach(([x, y], i) => {
+        const name = shape ? String(i + 1) : sectionLetter(i);
+        circle(x, y, 10 + (name.length - 1) * 4, "white", "#056e69", 2);
+        label(name, x, y, "center", "#056e69", true);
+      });
+    }
   } else {
-    const samples = sectionSamples(model, mesh);
-    const line = (i) => samples.map((p) => [X(width * p.t), Y(p.z[i])]);
+    const pieces = sectionPieces(model, mesh);
+    const lines = [];
     model.layers.forEach((l, i) => {
-      const poly = line(i).concat(line(i + 1).reverse());
-      path(poly, null, 0, l.color);
-      path(poly, "#243d4866", 1.2, textures[i % 5]);
+      for (const part of pieces[i]) {
+        const line = (k) => part.map((p) => [X(p.d), Y(p.z[k])]);
+        const poly = line(i).concat(line(i + 1).reverse());
+        path(poly, null, 0, l.color);
+        path(poly, "#243d4866", 1.2, textures[i % 5]);
+        if (l === currentLayer()) lines.push(line(active));
+      }
     });
-    path(line(active), "#056e69", 2.7);
+    lines.forEach((line) => path(line, "#056e69", 2.7));
+    if (!pieces.some((parts) => parts.length))
+      label("Section misses all layers", (left + right) / 2, (high + low) / 2);
   }
   model.points.forEach((p, i) => {
+    if (draft || !contains(currentLayer(), [p.x, p.y])) return;
     const d = plan ? p.x : sectionPosition(p);
     if (d === undefined) return;
     const x = X(d),
@@ -690,17 +750,10 @@ function draw() {
     circle(x, y, i === selected ? 6 : 4.6, i === selected ? "#0c8c80" : "white", "#056e69", 2);
   });
   ctx.restore();
-  if (!plan) {
-    label("A", X(0), high - 17, "center", "#253f50", true);
-    label("A′", X(width), high - 17, "center", "#253f50", true);
-  } else
-    model.cut.forEach(([x, y], i) =>
-      label(i ? "A′" : "A", X(x) + (i ? -11 : 11), Y(y) - 15, "center", "#913416", true),
-    );
+  if (!draft) drawSectionLabels(plan);
 }
 function setTool(next) {
   tool = next;
-  firstEnd = null;
   for (const k of ["select", "add", "pan", "cut"]) $(k).classList.toggle("active", k === tool);
   for (const k of ["plan", "section"]) $(k).classList.toggle("active", k === view);
   canvas.style.cursor = tool === "pan" ? "grab" : tool === "select" ? "default" : "crosshair";
@@ -722,10 +775,157 @@ function switchView(next) {
 }
 $("plan").onclick = () => switchView("plan");
 $("section").onclick = () => switchView("section");
-$("cut").onclick = () => {
+function startSketch(kind) {
+  const shape = kind === "outline";
+  const points = shape ? structuredClone(footprint(model, currentLayer())) : [];
+  draft = { kind, points, returnView: view, button: $(kind), original: $(kind).innerHTML };
   switchView("plan");
-  setTool("cut");
+  document.body.classList.add("drawing");
+  document.body.classList.toggle("sectionDraft", !shape);
+  $("sketch").hidden = false;
+  $("rectangle").hidden = !shape;
+  $("sketchTitle").textContent = shape ? currentLayer().name + " outline" : "Section line";
+  $("instructions").textContent = shape
+    ? "Drag corners or click an edge to insert a corner. Clear points to draw a new polygon."
+    : "Click two or more points in order. Drag a point to adjust the line, then choose Done to open the vertical section.";
+  for (const id of [
+    "section",
+    "plan",
+    "unit",
+    "cut",
+    "projects",
+    "create",
+    "title",
+    "save",
+    "export",
+  ])
+    $(id).disabled = true;
+  draft.button.textContent = "Done";
+  draft.button.title = "Done";
+  canvas.style.cursor = "crosshair";
+  updateSketch();
+}
+function updateSketch() {
+  const { kind, points, button } = draft;
+  const shape = kind === "outline";
+  button.disabled = shape
+    ? !validOutline(points)
+    : points.length < 2 || points.some((p, i) => i && distance(p, points[i - 1]) < 1e-8);
+  $("hint").textContent = shape
+    ? points.length < 3
+      ? "Select at least three corners"
+      : button.disabled
+        ? "Fix crossing or overlapping edges"
+        : "Drag corners · Click an edge to add a point"
+    : points.length +
+      " points · " +
+      display(lineLength(points)) +
+      " " +
+      model.unit +
+      " · Esc to cancel";
+  $("vertices").innerHTML = points
+    .map(
+      (point, i) =>
+        "<div><b>" +
+        (shape ? i + 1 : sectionLetter(i)) +
+        "</b>" +
+        point
+          .map(
+            (v, j) =>
+              '<input type="number" step="any" aria-label="' +
+              (j ? "Y" : "X") +
+              " " +
+              (shape ? i + 1 : sectionLetter(i)) +
+              " (" +
+              model.unit +
+              ')" value="' +
+              display(v) +
+              '">',
+          )
+          .join("") +
+        '<button title="Remove vertex">' +
+        icon("close") +
+        "</button></div>",
+    )
+    .join("");
+  Array.from($("vertices").children).forEach((row, i) => {
+    row.lastChild.onclick = () => {
+      points.splice(i, 1);
+      updateSketch();
+    };
+    row.querySelectorAll("input").forEach(
+      (input, j) =>
+        (input.onchange = () => {
+          const v = Number(input.value) * factor();
+          if (input.value && v >= 0 && v <= (j ? model.width : model.length)) points[i][j] = v;
+          else notify("Choose a coordinate inside the project.");
+          updateSketch();
+        }),
+    );
+  });
+  draw();
+}
+function editSketch(e, x, y) {
+  const { points, kind } = draft;
+  const pixel = ([a, b]) => [frame.X(a), frame.Y(b)];
+  const cursor = [e.offsetX, e.offsetY];
+  let vertex = points.findIndex((p) => distance(pixel(p), cursor) < 10);
+  if (vertex < 0) {
+    vertex = points.length;
+    if (kind === "outline" && points.length >= 3) {
+      const edge = points.findIndex((p, i) => {
+        const a = pixel(p),
+          b = pixel(points[(i + 1) % points.length]);
+        return distance(cursor, mix(a, b, projection(cursor, a, b))) < 8;
+      });
+      if (edge >= 0) vertex = edge + 1;
+    }
+    points.splice(vertex, 0, [x, y]);
+  }
+  drag = { vertex };
+  canvas.setPointerCapture(e.pointerId);
+  updateSketch();
+}
+function endSketch(apply) {
+  const { kind, points, button, original, returnView } = draft;
+  if (apply && button.disabled) return;
+  if (apply)
+    change(() => {
+      if (kind === "cut") model.cut = points;
+      else currentLayer().outline = points;
+    });
+  button.innerHTML = original;
+  button.title = button.textContent.trim();
+  for (const id of [
+    "section",
+    "plan",
+    "unit",
+    "cut",
+    "projects",
+    "create",
+    "title",
+    "save",
+    "export",
+    "outline",
+  ])
+    $(id).disabled = false;
+  $("sketch").hidden = true;
+  document.body.classList.remove("drawing", "sectionDraft");
+  draft = null;
+  drag = null;
+  switchView(apply ? (kind === "cut" ? "section" : "plan") : returnView);
+}
+$("cut").onclick = () => (draft ? endSketch(true) : startSketch("cut"));
+$("outline").onclick = () => (draft ? endSketch(true) : startSketch("outline"));
+$("clearSketch").onclick = () => {
+  draft.points = [];
+  updateSketch();
 };
+$("rectangle").onclick = () => {
+  draft.points = footprint(model, {});
+  updateSketch();
+};
+$("cancelSketch").onclick = () => endSketch(false);
 for (const k of ["pan", "select", "add"]) $(k).onclick = () => setTool(k);
 $("newPoint").onclick = () => setTool("add");
 $("fit").onclick = () => {
@@ -752,8 +952,7 @@ function clamp(n, l, h) {
 function at(e) {
   const d = clamp(frame.invX(e.offsetX), 0, frame.width);
   const height = frame.invY(e.offsetY);
-  const [x, y] =
-    view === "plan" ? [d, clamp(height, 0, model.width)] : mix(...model.cut, d / frame.width);
+  const [x, y] = view === "plan" ? [d, clamp(height, 0, model.width)] : along(model.cut, d);
   return { x, y, d, height };
 }
 canvas.onpointerdown = (e) => {
@@ -766,6 +965,10 @@ canvas.onpointerdown = (e) => {
   }
   if (e.button !== 0) return;
   const { x, y, d, height } = at(e);
+  if (draft) {
+    if (Math.abs(px - frame.X(x)) <= 9 && Math.abs(py - frame.Y(y)) <= 9) editSketch(e, x, y);
+    return;
+  }
   const hit = frame.handles.find((h) => Math.hypot(px - h.x, py - h.y) < 10);
   if (hit && tool === "select") {
     choose(hit.i);
@@ -781,18 +984,8 @@ canvas.onpointerdown = (e) => {
     (view === "plan" && Math.abs(py - frame.Y(y)) > 3)
   )
     return;
-  if (tool === "cut") {
-    if (!firstEnd) {
-      firstEnd = [x, y];
-      $("hint").textContent = "Pick the end point of the section";
-      draw();
-      return;
-    }
-    if (distance(firstEnd, [x, y]) < 1e-8) return;
-    change(() => (model.cut = [firstEnd, [x, y]]));
-    switchView("section");
-    return;
-  }
+  if (tool === "add" && !contains(currentLayer(), [x, y]))
+    return notify("Choose a location inside the layer outline.");
   const z = interpolate(mesh, x, y);
   if (!z) return;
   if (tool === "add") {
@@ -811,7 +1004,9 @@ canvas.onpointerdown = (e) => {
       notify(err.message);
     }
   } else if (view === "section") {
-    const i = model.layers.findIndex((l, i) => height <= z[i] && height >= z[i + 1]);
+    const i = model.layers.findIndex(
+      (l, i) => contains(l, [x, y]) && height <= z[i] && height >= z[i + 1],
+    );
     if (i >= 0) {
       active = i;
       selected = -1;
@@ -821,7 +1016,12 @@ canvas.onpointerdown = (e) => {
 };
 canvas.onpointermove = (e) => {
   const { x, y, height } = at(e);
-  const z = view === "plan" ? interpolate(mesh, x, y)?.[active] : height;
+  const z =
+    view === "plan"
+      ? contains(currentLayer(), [x, y])
+        ? interpolate(mesh, x, y)?.[active]
+        : undefined
+      : height;
   $("coords").textContent =
     "X  " +
     display(x).toFixed(3) +
@@ -831,15 +1031,28 @@ canvas.onpointermove = (e) => {
     (z === undefined ? "—" : display(z).toFixed(3)) +
     " " +
     model.unit;
+  if (draft && !drag) {
+    draft.hover = [x, y];
+    draw();
+  }
   if (!drag) return;
   if (drag.offset) {
     offset = [drag.offset[0] + e.offsetX - drag.px, drag.offset[1] + e.offsetY - drag.py];
     draw();
     return;
   }
+  if (draft) {
+    draft.points[drag.vertex] = [x, y];
+    updateSketch();
+    return;
+  }
   const p = model.points[drag.i];
   if (view === "section") p.z[active] = height;
-  else if (!corner(p) && !model.points.some((q) => q !== p && q.x === x && q.y === y)) {
+  else if (
+    contains(currentLayer(), [x, y]) &&
+    !corner(p) &&
+    !model.points.some((q) => q !== p && q.x === x && q.y === y)
+  ) {
     p.x = x;
     p.y = y;
     mesh = triangulate(model);
@@ -851,15 +1064,27 @@ canvas.onpointerup = () => {
   const before = drag?.before;
   drag = null;
   if (before) record(before);
+  if (draft) updateSketch();
 };
 canvas.onpointercancel = () => {
   if (drag?.before) model = drag.before;
   drag = null;
   refresh();
 };
-canvas.onpointerleave = () => ($("coords").textContent = "");
+canvas.onpointerleave = () => {
+  $("coords").textContent = "";
+  if (draft) {
+    draft.hover = null;
+    draw();
+  }
+};
 document.onkeydown = (e) => {
   if ($("modal").open) return;
+  if (draft) {
+    if (e.key === "Escape") endSketch(false);
+    if (e.key === "Enter") endSketch(true);
+    return;
+  }
   if (e.key === "Escape") setTool("select");
   if (e.metaKey || e.ctrlKey) {
     if (e.key === "s") {
